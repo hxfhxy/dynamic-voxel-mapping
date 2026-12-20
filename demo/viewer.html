@@ -55,7 +55,7 @@ input[type=range]{min-width:90px;flex:1;accent-color:var(--accent)}
 <main>
 <div class="eyebrow">DYNAMIC VOXEL MAPPING · LIDAR SIMULATION</div>
 <h1>动态障碍与静态结构清障实验</h1>
-<p class="lead">同一条雷达轨迹、同一批扫描、三种地图策略。在有移动行人和推车的院落中，观察历史残影消失，以及无回波标牌的保留情况。</p>
+<p class="lead">同一条雷达轨迹、同一批扫描，对照关闭清障、上一版有限回波规则和改进规则。可切换历史无回波规则，观察行人、推车残影与静态标牌的保留情况。</p>
 <div id="loading">正在加载点云回放…</div>
 <div id="app" class="hidden">
 <div class="controls">
@@ -67,6 +67,7 @@ input[type=range]{min-width:90px;flex:1;accent-color:var(--accent)}
 <button id="top" aria-pressed="false">俯视</button>
 <button id="sign" aria-pressed="false">标牌特写</button>
 <button id="reset">重置视角</button>
+<button id="legacy-toggle" aria-pressed="false">对照旧无回波规则</button>
 </div>
 <div class="status">
 <span id="phase-text"></span>
@@ -81,23 +82,23 @@ input[type=range]{min-width:90px;flex:1;accent-color:var(--accent)}
 <p class="help">当前及历史动态物体的点云均可能保留。</p>
 </section>
 <section class="card">
-<header><h2>原清障规则</h2><p>有限回波 + 中高仰角无回波</p></header>
+<header><h2 id="baseline-title">上一版有限回波</h2><p id="baseline-desc">四帧命中后保护 · 12 cm 地面保护</p></header>
 <div class="metrics" id="metrics1"></div>
-<canvas id="map1" class="map" aria-label="原清障规则三维点云"></canvas>
-<p class="help">未观测区域可能被判断为可清除空间。</p>
+<canvas id="map1" class="map" aria-label="上一版清障规则三维点云"></canvas>
+<p id="baseline-help" class="help">永久保护的体素和低处动态残留可能继续存在。</p>
 </section>
 <section class="card">
-<header><h2>有限回波清障</h2><p>实际更远的回波提供穿透证据</p></header>
+<header><h2>改进有限回波清障</h2><p>重新评估稳定体素 · 精确射线穿透</p></header>
 <div class="metrics" id="metrics2"></div>
-<canvas id="map2" class="map" aria-label="有限回波清障三维点云"></canvas>
-<p class="help">缺测区域保留历史观测，反复穿透的体素才会被清除。</p>
+<canvas id="map2" class="map" aria-label="改进有限回波清障三维点云"></canvas>
+<p class="help">稳定体素和近地体素须有真实射线穿过体素才累计证据。</p>
 </section>
 </div>
 <div class="bottom">
 <section class="panel">
 <h2>动态残留点数量随时间变化</h2>
 <canvas id="curve" aria-label="三种策略动态残留点数量曲线"></canvas>
-<div class="status"><span style="color:#6b7b8b">● 关闭</span><span style="color:#b96f36">● 原规则</span><span style="color:#008a80">● 有限回波</span></div>
+<div class="status"><span style="color:#6b7b8b">● 关闭</span><span id="baseline-legend" style="color:#b96f36">● 上一版有限回波</span><span style="color:#008a80">● 改进规则</span></div>
 </section>
 <section class="panel notes">
 <h2>实验口径</h2>
@@ -105,7 +106,8 @@ input[type=range]{min-width:90px;flex:1;accent-color:var(--accent)}
 <li>72 个关键帧，0.4 秒间隔，32 线仿真雷达，点云由可遮挡的射线与三维几何求交产生。</li>
 <li>5 cm 建图体素，动态残留数为距已知静态几何表面超过 9 cm 的地图点数。运动期间包含当前动态目标，最后一帧无活动目标。</li>
 <li>静态覆盖率使用去掉动态障碍后的射线扫描参考地图，距离阈值 15 cm。标牌覆盖率单独统计参考中对应标牌的体素。</li>
-<li>第 2 帧后对标牌方向模拟受控回波缺失，比较原规则与有限回波规则在未知空间中的行为。</li>
+<li>第 2 帧后对标牌方向模拟受控回波缺失。点击历史规则对照可查看开放天空假设造成的结构损失。</li>
+<li>改进规则保留低于 5 cm 的近地保护带，稳定体素及 5–12 cm 近地体素只有被实际射线穿过体素才累计证据。</li>
 </ul>
 <p>拖动任一点云可同步旋转三组视图，滚轮缩放，点击标牌特写可观察受控缺测区域。</p>
 </section>
@@ -127,7 +129,8 @@ try{
   const canvases=[0,1,2].map(i=>$("map"+i));
   const lineColors=["#687d8b","#ba723c","#008a80"];
   const palette=["#476f83","#578d99","#6ba4a6","#83bdb1","#99cdc3"];
-  let frameIndex=0, playing=false, timer=null;
+  let frameIndex=0, playing=false, timer=null, comparisonMode=2;
+  const displayedModes=()=>[0,comparisonMode,3];
   const defaultView=()=>({az:-.46,el:.76,zoom:1,cx:2.7,cy:0,cz:.6,detail:false});
   let camera=defaultView();
   let scheduled=false;
@@ -216,7 +219,7 @@ try{
     for(let m=0;m<3;m++){
       ctx.strokeStyle=lineColors[m];ctx.lineWidth=2;ctx.beginPath();
       for(let i=0;i<frames.length;i++){
-        const p=[px(i),py(frames[i].maps[m].statistics.residual)];
+        const p=[px(i),py(frames[i].maps[displayedModes()[m]].statistics.residual)];
         if(i===0)ctx.moveTo(...p);else ctx.lineTo(...p);
       }
       ctx.stroke();
@@ -236,9 +239,10 @@ try{
     $("timeline").value=frameIndex;
     $("phase-text").textContent=frame.frame<2?"静态标牌正常观测":frame.objects.length?"标牌回波缺失 · 动态障碍移动中":"标牌回波缺失 · 当前无动态障碍";
     $("returns").textContent="本帧动态回波 "+number(frame.dynamic_returns);
+    const modes=displayedModes();
     for(let i=0;i<3;i++){
-      $("metrics"+i).innerHTML=metricMarkup(frame.maps[i].statistics);
-      renderMap(canvases[i],i,frame);
+      $("metrics"+i).innerHTML=metricMarkup(frame.maps[modes[i]].statistics);
+      renderMap(canvases[i],modes[i],frame);
     }
     drawCurve();
   }
@@ -268,6 +272,17 @@ try{
   $("top").onclick=()=>setView("top");
   $("sign").onclick=()=>setView("sign");
   $("reset").onclick=()=>setView("iso");
+  $("legacy-toggle").onclick=()=>{
+    comparisonMode=comparisonMode===2?1:2;
+    const old=comparisonMode===1;
+    $("legacy-toggle").setAttribute("aria-pressed",String(old));
+    $("legacy-toggle").textContent=old?"对照上一版有限回波":"对照旧无回波规则";
+    $("baseline-title").textContent=old?"原无回波清障":"上一版有限回波";
+    $("baseline-desc").textContent=old?"有限回波 + 中高仰角无回波":"四帧命中后保护 · 12 cm 地面保护";
+    $("baseline-help").textContent=old?"未观测区域可能被判断为可清除空间。":"永久保护的体素和低处动态残留可能继续存在。";
+    $("baseline-legend").textContent=old?"● 原无回波规则":"● 上一版有限回波";
+    schedule();
+  };
   for(const canvas of canvases){
     let last=null;
     canvas.addEventListener("pointerdown",e=>{last=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)});

@@ -289,12 +289,14 @@ int main(int argc, char ** argv)
     return 1;
   }
   constexpr double leaf = .05;
-  std::array<VoxelMap, 3> maps{
+  std::array<VoxelMap, 4> maps{
     VoxelMap({leaf, 2000000, ClearingMode::Disabled}),
     VoxelMap({leaf, 2000000, ClearingMode::LegacyOpenSky}),
-    VoxelMap({leaf, 2000000, ClearingMode::FiniteReturns})};
+    VoxelMap({leaf, 2000000, ClearingMode::FiniteReturns}),
+    VoxelMap({leaf, 2000000, ClearingMode::AdaptiveFiniteReturns})};
   VoxelMap truth({.10, 2000000, ClearingMode::Disabled});
-  std::array<const char *, 3> names{"no_cleanup", "legacy", "finite_returns"};
+  std::array<const char *, 4> names{
+    "no_cleanup", "legacy", "finite_returns", "adaptive_finite_returns"};
   std::ofstream json(out / "replay.json"), csv(out / "metrics.csv");
   json.exceptions(std::ios::failbit | std::ios::badbit);
   csv.exceptions(std::ios::failbit | std::ios::badbit);

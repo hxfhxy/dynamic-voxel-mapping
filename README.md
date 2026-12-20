@@ -27,24 +27,26 @@ The script builds the library and demo, runs its regression test, generates the 
 1. Project each sensor scan into the global frame using its known pose and accumulate voxel centroids.
 2. Rasterize the current scan into a 360 × 24 spherical depth image. Each cell stores the nearest measured range.
 3. In a 0.45–10 m radial interval, compare candidate historical voxels against the current scan. Protect the sensor-relative ground estimate and recently matched voxels.
-4. Accumulate free-space evidence when a finite measured return lies more than 0.25 m behind a historical voxel. Remove a voxel after at least two such observations and more clearance observations than keyframe hits. Voxels seen in four or more keyframes leave the transient candidate set.
-5. Preserve unobserved directions. An empty depth cell contains no physical measurement and supplies no free-space evidence.
+4. Accumulate free-space evidence when a finite measured return lies more than 0.25 m behind a historical voxel. Remove a voxel after at least two such observations and more clearance observations than keyframe hits.
+5. In adaptive mode, keep voxels with four or more keyframe hits eligible for later clearing, and reduce the sensor-relative hard ground protection margin from 12 cm to 5 cm. For persistent voxels and those in the former 5–12 cm protection band, a measured ray segment must intersect the actual world-coordinate voxel before counting clearance evidence.
+6. Preserve unobserved directions. An empty depth cell contains no physical measurement and supplies no free-space evidence.
 
-The spatially indexed candidates avoid a full global-map sweep for each observation. The three clearing modes support controlled comparison.
+The spatially indexed candidates avoid a full global-map sweep for each observation. The four clearing modes support controlled comparison. The viewer compares three modes side by side and allows switching the middle panel to the historical empty-bin rule.
 
 | Mode | Treatment of missing returns |
 |---|---|
 | Disabled | No temporal clearance |
 | LegacyOpenSky | Historical mode allowing empty high-elevation cells to count as clearance |
-| FiniteReturns (default) | Requires a finite measured return behind the historical voxel |
+| FiniteReturns | Earlier finite-return baseline, retaining permanent protection of four-hit voxels |
+| AdaptiveFiniteReturns (default) | Finite returns, revalidation of stable voxels and exact ray evidence for stable/near-ground voxels |
 
-使用 `include/dynamic_voxel_mapping/voxel_map.hpp` 中的 `VoxelMap` 可直接把算法接入已有位姿和点云管线。它支持预检、增量融合和点云输出。原 SLAM 工程使用相同实现，开启清障时固定采用 `FiniteReturns`。
+使用 `include/dynamic_voxel_mapping/voxel_map.hpp` 中的 `VoxelMap` 可直接把算法接入已有位姿和点云管线。它支持预检、增量融合和点云输出。原 SLAM 工程的上一版使用 `FiniteReturns`。独立仓库的默认模式为 `AdaptiveFiniteReturns`，两种模式可以直接使用同一组输入进行对照。
 
 ```cpp
 #include "dynamic_voxel_mapping/voxel_map.hpp"
 
 using namespace dynamic_voxel_mapping;
-VoxelMap mapper({0.05, 2000000, ClearingMode::FiniteReturns});
+VoxelMap mapper({0.05, 2000000, ClearingMode::AdaptiveFiniteReturns});
 mapper.addScan(sensor_cloud, world_from_sensor);
 auto map_cloud = mapper.centroids(2);
 ```
@@ -62,10 +64,22 @@ The reference map uses the same ray directions and dropout pattern with dynamic 
 | No clearance | 6,213 | 99.08% | 69.69% |
 | Historical rule | 327 | 98.34% | 0.00% |
 | Finite returns | 327 | 99.08% | 69.69% |
+| Adaptive finite returns | 0 | 99.08% | 69.69% |
 
-有限回波方式在此场景保留了原有清障效果（疑似动态残留减少约 94.7%），同时保留了缺测的静态标牌。该方法仍有已知限制，例如被多个关键帧确认的临时静止物体可能被当作稳定体素，以及粗角度分箱引入的判断误差。
+上一版有限回波算法留下 327 个动态残留点。检查这些位置发现，其中 251 个命中了至少四个关键帧而退出候选集合，其余 76 个处于原 12 cm 地面保护带内。自适应有限回波清障重新评估这两类体素，使用实际射线与世界坐标体素盒求交来强化删点证据。本次确定性仿真结束时，按上述 9 cm 几何判据统计的动态残留为 0，静态结构和标牌的覆盖率均保持不变。
 
-Real-world validation was also performed in the parent SLAM project with M2DGR door_02. The two-stage dynamic filter reduced free-space conflict locations, while the measured-return rule recovered much of the repeated-observation coverage lost by the earlier empty-bin rule. The synthetic demonstration can be independently reproduced without downloading the real dataset.
+真实环境中的激光缺测、遮挡和位姿误差依然可能造成无法确认的残留。已知空间需要持续获得有效回波，才有足够依据更新历史占据状态。
+
+### Real-world archive check / 真实归档对照
+
+Using the same 146 archived M2DGR door_02 keyframe clouds and their fixed poses, the new implementation was independently reprojected and evaluated against the same lidar-observation proxies used for the prior ablation.
+
+| Mode | Suspected ghost cells | Repeated-observation coverage | Persistent-observation coverage |
+|---|---:|---:|---:|
+| Finite returns | 626 | 97.699% | 99.431% |
+| Adaptive finite returns | 607 | 97.601% | 99.413% |
+
+The real-world test shows a modest residual reduction with a small coverage trade-off. These are raw-scan-derived proxies, since the real sequence has no point-level dynamic labels or complete static-map ground truth. The zero-residual result applies to the deterministic synthetic scene. The independent demo requires no real bag download.
 
 ## Layout
 
