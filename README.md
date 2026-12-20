@@ -46,45 +46,7 @@
 | 有限回波基线（`FiniteReturns`） | 626 | 97.70% | 99.43% | 仅用有限回波穿透，覆盖率恢复 +8.05% |
 | **改进有限回波（`AdaptiveFiniteReturns`）** | **607** | **97.60%** | **99.41%** | 重验稳态与近地体素，残影进一步下降 |
 
-> 注：M2DGR 数据集无逐点语义动态标签，上表为基于 252 帧原始未过滤激光扫描统计的自由空间穿透冲突与重复观测覆盖代理指标；完整实车闭环接入结果中，在线有限回波将全图残影位置从 `5,067` 压至 `590`（**-88.4%**），门口 5.6 m 局部冲突格从 `1,113` 降至 `69`。
-
----
-
-## 交互式离线仿真演示（免下载数据集，一键复现）
-
-仓库内置一个确定性 32 线光线追踪院落场景（72 个关键帧，包含 2 名行人、1 辆移动推车，以及第 2 帧后发生受控回波缺失的高处静态标牌），用于独立、可重复地对比四种清障规则。
-
-<p align="center">
-  <img src="demo/preview.png" width="96%" alt="三维点云清障交互演示预览" />
-</p>
-
-### 一键编译并运行
-
-Ubuntu 环境依赖：C++17 编译器、CMake、PCL、Eigen3、pkg-config、Python 3。
-
-```bash
-sudo apt install build-essential cmake libpcl-dev libeigen3-dev pkg-config python3
-./run.sh
-```
-
-脚本会自动完成编译、运行回归测试（`ctest`）、执行 72 帧仿真并生成离线交互网页，直接在浏览器打开终端打印的 `output/.../index.html` 即可（无需联网或本地服务器）：
-
-- 播放、暂停、拖动时间滑块，同步观察三组策略下的动态残影演化与残留点数曲线；
-- 拖动任一视图同步旋转三维点云，支持一键切换「三维视角 / 俯视 / 标牌特写 / 对照旧无回波规则」；
-- 同步导出各组最终 `.pcd` 与静态参考点云，可用 CloudCompare / PCL Viewer 进一步检查。
-
-### 72 帧确定性仿真定量结果
-
-以去掉动态物体后的同射线参考地图为基准（距静态表面 > 9 cm 记为动态残留，覆盖率距离阈值 15 cm）：
-
-| 清障策略（72 关键帧） | 最终动态残留点数 | 静态结构覆盖率 | 缺测标牌覆盖率 |
-|---|---:|---:|---:|
-| 关闭清障（`Disabled`） | 6,213 | 99.08% | 69.69% |
-| 原空射线规则（`LegacyOpenSky`） | 327 | 98.34% | **0.00%**（被误删） |
-| 上一版有限回波（`FiniteReturns`） | 327 | 99.08% | 69.69% |
-| **改进有限回波（`AdaptiveFiniteReturns`，默认）** | **0** | **99.08%** | **69.69%** |
-
-在上一版 `FiniteReturns` 残留的 327 个点中，251 个因命中 ≥ 4 个关键帧退出候选集，76 个落入原 12 cm 地面保护带；`AdaptiveFiniteReturns` 通过真实射线与世界系体素盒精确求交重新评估这两类体素，在确定性仿真中实现 0 残留且静态与标牌覆盖率均无损失。
+> 注：M2DGR 数据集无逐点语义动态标签，上表为基于 252 帧原始未过滤激光扫描统计的自由空间穿透冲突与重复观测覆盖代理指标；在完整实车在线闭环接入中，有限回波将全图残影位置从 `5,067` 压至 `590`（**-88.4%**），门口 5.6 m 局部冲突格从 `1,113` 降至 `69`。
 
 ---
 
@@ -108,9 +70,18 @@ sudo apt install build-essential cmake libpcl-dev libeigen3-dev pkg-config pytho
 
 ---
 
-## 最小 C++ 接入示例
+## 编译、测试与最小 C++ 示例
 
-`include/dynamic_voxel_mapping/voxel_map.hpp` 与 `src/voxel_map.cpp` 不依赖 ROS，可直接拷贝或作为子目录接入已有激光里程计 / SLAM 管线：
+Ubuntu 依赖仅需 C++17 编译器、CMake、Eigen3、PCL（`pcl_common`）与 pkg-config，无需安装 ROS：
+
+```bash
+sudo apt install build-essential cmake libpcl-dev libeigen3-dev pkg-config
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+核心算法仅包含 `include/dynamic_voxel_mapping/voxel_map.hpp` 与 `src/voxel_map.cpp` 两个文件，可直接接入已有激光里程计或 SLAM 建图后端：
 
 ```cpp
 #include "dynamic_voxel_mapping/voxel_map.hpp"
@@ -124,7 +95,7 @@ mapper.addScan(sensor_cloud, world_from_sensor);
 auto map_cloud = mapper.centroids(2);
 ```
 
-> 若后端发生回环优化修改历史位姿，新建 `VoxelMap` 实例并按优化后的位姿顺序重放归档关键帧即可重建一致地图。
+> 若后端发生回环优化修改历史位姿，新建 `VoxelMap` 实例并按优化后的位姿顺序重放归档关键帧即可重建一致地图；完整实车 M2DGR / KITTI 回放与前后端联动见 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)。
 
 ---
 
@@ -134,15 +105,9 @@ auto map_cloud = mapper.centroids(2);
 .
 ├── include/dynamic_voxel_mapping/voxel_map.hpp   # 核心体素建图与清障接口
 ├── src/voxel_map.cpp                             # 球面深度图、有限回波穿透与精确射线求交实现
-├── demo/
-│   ├── main.cpp                                  # 72 帧光线追踪仿真与定量评测
-│   ├── voxel_map_test.cpp                        # 缺测保真、有限回波清障与预检回归测试
-│   ├── viewer.html                               # 离线三栏同步交互式 3D 预览模板
-│   ├── render.py                                 # 离线单文件 HTML 打包脚本
-│   └── preview.png                               # 仿真演示截图
+├── test/voxel_map_test.cpp                       # 缺测保真、有限回波清障与稳态/近地复验单测
 ├── assets/                                       # M2DGR 实车数据集对比图
 ├── CMakeLists.txt
-├── run.sh                                        # 一键编译、测试、运行仿真并生成网页
 └── LICENSE
 ```
 
@@ -150,12 +115,14 @@ auto map_cloud = mapper.centroids(2);
 
 ## 已知局限与边界
 
-- **真实场景仍可能存在少量残留**：确定性仿真中的 0 残留建立在精确已知位姿与完整背景观测条件下；在真实雷达数据中，以下情形仍可能保留少量动态点：
-  1. 动态目标后方无有效背景回波（如朝向开阔天空或超出雷达有效量程）；
-  2. 目标移动轨迹超出默认 `10 m` 清障半径或位于 `−16° ~ +15°` 俯仰视场外；
-  3. 紧贴地面的脚踝/轮胎点落入 `5 cm` 硬保护带内，或前端里程计本身存在明显位姿抖动；
-  4. 目标离开后雷达未再从该方向扫过，缺乏后续穿透观测证据。
-- **在线动态拦截建议联用**：本模块负责建图层面的事后可见性清障；若追求更低残留并保护前端配准，可结合单帧自由空间动静分离（详见上游完整 SLAM 仓库 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)）。
+在真实雷达数据中，以下情形仍可能保留少量动态残留点：
+
+1. 动态目标后方无有效背景回波（如朝向开阔天空或超出雷达有效量程）；
+2. 目标移动轨迹超出默认 `10 m` 清障半径或位于 `−16° ~ +15°` 俯仰视场外；
+3. 紧贴地面的脚踝/轮胎点落入 `5 cm` 硬保护带内，或前端里程计本身存在明显位姿抖动；
+4. 目标离开后雷达未再从该方向扫过，缺乏后续穿透观测证据。
+
+若在在线 SLAM 场景下追求更低残留并同时保护前端配准，建议结合单帧自由空间动静分离（详见完整工程 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)）。
 
 ---
 
