@@ -105,6 +105,37 @@ int main()
     return EXIT_FAILURE;
   }
 
+  // Semi-static object staying for 50 frames and then leaving must clear on the
+  // 6th cumulative exact-ray pass (even with intermittent missing-beam gaps),
+  // while re-hitting a static object resets clear_misses so it survives.
+  {
+    VoxelMap semi({.05, 10000, ClearingMode::AdaptiveFiniteReturns});
+    for (int i = 0; i < 50; ++i) {semi.addScan(stable, pose);}
+    for (int pass = 1; pass <= 5; ++pass) {
+      semi.addScan(crossing, pose);
+      if (pass % 2 == 0) {semi.addScan(background(), pose);}  // beam gap must not reset
+      if (!hasNear(*semi.centroids(), stable_target)) {
+        std::cerr << "Semi-static voxel cleared too early on pass " << pass << "\n";
+        return EXIT_FAILURE;
+      }
+    }
+    semi.addScan(crossing, pose);  // 6th cumulative exact-ray pass
+    if (hasNear(*semi.centroids(), stable_target)) {
+      std::cerr << "Semi-static 50-frame voxel failed to clear on 6th exact-ray pass\n";
+      return EXIT_FAILURE;
+    }
+
+    VoxelMap rehit_static({.05, 10000, ClearingMode::AdaptiveFiniteReturns});
+    for (int i = 0; i < 50; ++i) {rehit_static.addScan(stable, pose);}
+    for (int i = 0; i < 3; ++i) {rehit_static.addScan(crossing, pose);}
+    rehit_static.addScan(stable, pose);  // re-hit resets clear_misses
+    for (int i = 0; i < 3; ++i) {rehit_static.addScan(crossing, pose);}
+    if (!hasNear(*rehit_static.centroids(), stable_target)) {
+      std::cerr << "Static voxel erased despite re-hit resetting clear_misses\n";
+      return EXIT_FAILURE;
+    }
+  }
+
   // A real low return 11 cm above the floor must be eligible for clearance,
   // while the measured floor itself remains protected.
   Eigen::Isometry3d raised = Eigen::Isometry3d::Identity();
@@ -127,6 +158,6 @@ int main()
     std::cerr << "Near-ground obstacle clearance or ground protection failed\n";
     return EXIT_FAILURE;
   }
-  std::cout << "Unknown-space preservation, finite-ray clearance, stable-voxel "
+  std::cout << "Unknown-space preservation, finite-ray clearance, stable-voxel & semi-static "
     "revalidation, near-ground protection and preflight validation passed\n";
 }

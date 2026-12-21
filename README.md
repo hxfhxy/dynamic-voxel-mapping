@@ -60,7 +60,7 @@
 | `Disabled` | 690,429 | 1,401 | 98.18% | 99.66% |
 | `LegacyOpenSky` | 580,015 | 495 | 89.65% | 95.48% |
 | `FiniteReturns` | 671,319 | 626 | 97.70% | 99.43% |
-| `AdaptiveFiniteReturns` | 668,767 | 607 | 97.60% | 99.41% |
+| `AdaptiveFiniteReturns` | 668,640 | 607 | 97.60% | 99.41% |
 
 与历史空射线规则相比，有限回波基线的重复观测结构覆盖率提高约 8 个百分点。自适应模式在此基础上进一步减少 19 个疑似残影位置（3.04%），重复观测结构覆盖率降低约 0.10 个百分点。
 
@@ -142,7 +142,7 @@ cmake --build build-example --parallel
 3. 在传感器系内，筛选水平距离 1.2–6 m、高度低于 −0.15 m 的点。至少有 30 个样本时，取高度的第 5 百分位估计局部地面。基线和自适应模式分别保护地面以上 12 cm 和 5 cm 范围内的点。样本不足时保护世界系 Z 低于 6 cm 的体素。
 4. 对本帧未命中、距离雷达 0.45–10 m 的历史体素，取同一俯仰格、方位角左右各一格范围内的最近距离 `r_min`。有限回波模式要求 `r_min` 有限，且比体素质心距离 `r_vox` 至少远 25 cm（严格判定为 `r_min > r_vox + 0.25 m`）。
 5. 自适应模式对命中至少 4 帧或位于近地带的体素追加**射线与体素包围盒求交**。局部地面估计有效时，近地带为离地 5–12 cm。至少一条实测射线在回波终点前预留 25 cm 的线段内穿过体素，才计入穿透证据。
-6. 每个通过判定的扫描使 `clear_misses` 加一。再次命中该体素时，`clear_misses` 归零。只有同时满足 `clear_misses >= 2` 和 `clear_misses > keyframe_hits` 才删除体素。
+6. 每个通过判定的扫描使 `clear_misses` 加一。再次命中该体素时，`clear_misses` 归零（落在激光束间隙或未扫到时不重置）。`AdaptiveFiniteReturns` 对持久体素的有效命中次数设封顶 `kMaxPersistentHits = 5`（`effective_hits = min(keyframe_hits, 5)`），满足 `clear_misses >= 2 && clear_misses > effective_hits` 即删除体素——也就是说即使半静态目标原地停留 50 帧后才离开，离开后累计 6 次精确射线穿透即可清除，而静态目标因持续重命中清零不会误删。
 
 ### 清障模式
 
@@ -151,9 +151,9 @@ cmake --build build-example --parallel
 | `Disabled` | 仅融合点云 | 累计体素观测 |
 | `LegacyOpenSky` | 有限回波及部分中高仰角无回波方向 | 4 帧命中后停止清障，12 cm 局部地面保护 |
 | `FiniteReturns` | 有限回波 | 4 帧命中后停止清障，12 cm 局部地面保护 |
-| `AdaptiveFiniteReturns`（默认） | 有限回波，部分体素追加精确射线复验 | 稳态体素继续复验，5 cm 局部地面保护 |
+| `AdaptiveFiniteReturns`（默认） | 有限回波，持久/近地体素追加精确射线复验 | 稳态体素继续复验且有效命中封顶 5（累计 6 次精确穿透清除），5 cm 局部地面保护 |
 
-[dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam) 当前集成的后端使用 `FiniteReturns` 模式。本仓库的 `AdaptiveFiniteReturns` 是独立的扩展实验模式。
+[dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam) 建图后端已同步默认启用本仓库的 `AdaptiveFiniteReturns` 模式。
 
 ## 实验复现
 

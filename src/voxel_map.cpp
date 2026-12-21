@@ -126,6 +126,10 @@ void VoxelMap::integrate(
     constexpr double kMinDynamicHeight = 0.06;
     constexpr double kGroundMargin = 0.12;
     constexpr double kAdaptiveGroundMargin = 0.05;
+    // Cap effective occupancy inertia for adaptive exact-ray clearing so
+    // semi-static objects that stay for many frames and later leave clear
+    // after 6 cumulative exact-ray passes without being reset by beam gaps.
+    constexpr uint32_t kMaxPersistentHits = 5;
 
     std::vector<float> range_img(static_cast<size_t>(kNumAz * kNumEl),
       std::numeric_limits<float>::infinity());
@@ -236,7 +240,9 @@ void VoxelMap::integrate(
           if (!confirmed) {return false;}
         }
         ++cell.clear_misses;
-        if (cell.clear_misses >= 2 && cell.clear_misses > cell.keyframe_hits) {
+        const uint32_t effective_hits = adaptive ?
+          std::min(cell.keyframe_hits, kMaxPersistentHits) : cell.keyframe_hits;
+        if (cell.clear_misses >= 2 && cell.clear_misses > effective_hits) {
           return true;
         }
       }
