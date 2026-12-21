@@ -1,7 +1,7 @@
 # Dynamic Voxel Mapping
 
 <p align="center">
-  <strong>纯几何 3D 激光雷达建图动态残影清理算法 · 有限回波穿透（Finite Returns）· 零深度学习 · 零 ROS 依赖</strong>
+  <strong>基于有限回波穿透的三维体素建图与动态残影清理 · 纯几何方法 · C++17</strong>
 </p>
 
 <p align="center">
@@ -11,123 +11,193 @@
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
 </p>
 
-本项目是从三维激光惯性 SLAM 工程 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam) 后端独立提取出来的**三维体素建图与在线动态去重影算法分享仓**。
+行人和车辆在激光雷达建图过程中会留下多帧叠加的点云残影。本项目利用后续真实激光回波提供的自由空间证据，增量融合点云并清理曾被物体占据的历史体素。
 
-核心思想非常直接：**「未知空间 ≠ 自由空间」**。只依靠真实测到、且位于历史体素后方的**有限回波（Finite Returns）**作为穿透证据来擦除动态鬼影；对于激光缺测、超量程或朝向天空的无回波方向，一律保留历史静态观测，避免误删高处标牌、树冠和建筑立面。同时在改进模式（`AdaptiveFiniteReturns`）中引入**精确射线-体素盒求交**，在不增加误删的前提下继续清理停留较久或靠近地面的动态残留。
+核心算法从三维激光惯性 SLAM 工程的建图后端提取，独立编译只依赖 Eigen3 和 PCL。按时间顺序输入传感器系 XYZ 点云与对应的世界位姿，即可得到清障后的体素质心地图。[上游 SLAM 工程](https://github.com/hxfhxy/dynamic-lio-slam)
 
----
+- 有限回波模式用邻域中实际测到的距离判断穿透，整个邻域缺测时保留历史观测。
+- 自适应模式支持长期命中体素与近地体素的精确射线求交复验。
+- 空间分块索引限制清障搜索范围，支持增量建图和回环优化后的地图重建。
 
-## 实车数据集效果（SJTU M2DGR · Velodyne VLP-32C）
+[实车效果](#实车数据集效果) · [编译与使用](#编译与使用) · [算法原理](#算法原理) · [实验复现](#实验复现) · [已知局限](#已知局限)
 
-### 1. M2DGR `gate_01` 校门口广场：20 米动态残影带清除
+## 实车数据集效果
 
-<p align="center">
-  <img src="assets/m2dgr_gate01_comparison.png" width="96%" alt="M2DGR gate_01 校门口实车动态残影对比" />
-</p>
+以下对比使用 Velodyne VLP-32C 的实车扫描。图片展示有限回波基线，表格另列自适应模式的结果。[SJTU M2DGR 数据集](https://github.com/SJTU-ViSYS/M2DGR)
 
-同一批 310 帧真实 32 线雷达扫描与位姿（8 cm 体素，纯原始高程着色、无人工伪色）：行驶车辆与行人穿过车道在左图留下一整条 20 米长的实体鬼影带，开启有限回波清障后校门口区域共清除 **22,119** 个动态残影点，两侧 12 个石墩、路灯柱和灌木完整保留。
-
-### 2. M2DGR `door_02` 建筑入口：行人去重影 & 静态立面防误删
+### 1. `gate_01` 校门口广场
 
 <p align="center">
-  <img src="assets/m2dgr_door02_doorway.png" width="96%" alt="M2DGR door_02 门口行人动态残影对比" />
+  <img src="assets/m2dgr_gate01_comparison.png" width="96%" alt="M2DGR gate_01 校门口清障前后的三维点云" />
 </p>
+
+两幅地图使用相同的 310 个关键帧和位姿，以 8 cm 体素重建，按高度着色。开启 `FiniteReturns` 后，约 20 m 长的车道残影带明显减少，两侧的石墩、路灯及灌木仍清晰可见。
+
+图中标注的 **22,119** 是该区域地图点数的净减少量（204,213 → 182,094，约 10.8%）。这批数据缺少逐点动态标签，无法从点数变化确定实际清除了多少动态点。
+
+### 2. `door_02` 建筑入口
 
 <p align="center">
-  <img src="assets/m2dgr_door02_facade.png" width="96%" alt="M2DGR door_02 建筑立面与树冠防误删对比" />
+  <img src="assets/m2dgr_door02_doorway.png" width="96%" alt="M2DGR door_02 门口行人残影清理对比" />
 </p>
 
-在 M2DGR `door_02`（146 个关键帧、5 cm 体素）固定同一组归档点云与位姿，对照基于原始激光扫描构造的代理指标：
+上图比较两次完整 SLAM 回放。左图关闭源头动态过滤和后端清障，右图同时开启源头过滤和 `FiniteReturns`。全图疑似残影位置由 5,067 降至 590（减少 88.4%），门口 5.6 m 局部区域由 1,113 降至 69。该变化包含前后端的共同作用。
 
-| 清障策略 | 疑似动态残影位置 | 重复观测静态覆盖率 | 持续观测静态覆盖率 | 说明 |
-|---|---:|---:|---:|---|
-| 关闭清障（原始累积） | 5,067 | 98.20% | 99.67% | 门口行人留下密集悬浮残影 |
-| 原空射线规则（`LegacyOpenSky`） | 495 | 89.65% | 95.48% | 缺测被当自由空间，立面与树冠误删明显 |
-| 有限回波基线（`FiniteReturns`） | 626 | 97.70% | 99.43% | 仅用有限回波穿透，覆盖率恢复 +8.05% |
-| **改进有限回波（`AdaptiveFiniteReturns`）** | **607** | **97.60%** | **99.41%** | 重验稳态与近地体素，残影进一步下降 |
+<p align="center">
+  <img src="assets/m2dgr_door02_facade.png" width="96%" alt="M2DGR door_02 传统空射线与有限回波清障的静态结构对比" />
+</p>
 
-> 注：M2DGR 数据集无逐点语义动态标签，上表为基于 252 帧原始未过滤激光扫描统计的自由空间穿透冲突与重复观测覆盖代理指标；在完整实车在线闭环接入中，有限回波将全图残影位置从 `5,067` 压至 `590`（**-88.4%**），门口 5.6 m 局部冲突格从 `1,113` 降至 `69`。
+立面图比较历史空射线规则和有限回波规则。两次在线回放的重复观测结构覆盖率分别为 89.65% 和 97.75%。黄色高亮区域展示了立面与树冠附近的结构差异。
 
----
+上图来自 2026-12-20 的回放。2026-12-21 使用相同设置再次运行有限回波模式，得到 869 个疑似残影位置和 97.66% 的重复观测结构覆盖率。源头检测和前端异步运行，每轮归档点云可能略有差异。
 
-## 算法原理
+#### 固定输入的后端清障消融
 
-1. **体素增量融合**：按已知位姿 `world_from_sensor` 将当前帧点云投影至世界系，按固定体素边长累加质心与命中关键帧数 `keyframe_hits`，同时按 5 m 空间瓦片维护候选索引，避免每次扫描遍历全图。
-2. **构建球面深度图**：将当前扫描栅格化为 `360 × 24`（水平 1°、俯仰 `−16° ~ +15°`）的球面最小深度图；开启 `AdaptiveFiniteReturns` 时同时保留每个网格内的精确归一化射线方向与距离。
-3. **坡道局部地面保护**：在传感器系近场（水平距离 `1.2 ~ 6.0 m`）取高度 P5 分位估计局部地面，避免坡道场景啃掉地面点；硬保护裕度在基线模式为 `12 cm`，自适应模式收紧至 `5 cm`。
-4. **有限回波穿透判定**：在 `0.45 ~ 10.0 m` 范围内检查邻近历史体素，在方位角 `±1` 邻域取最小测距 `r_min`。仅当存在**真实有限回波**满足 `r_min > r_vox + 0.25 m` 时，才累计一次穿透证据 `clear_misses`。
-5. **稳态与近地体素精确射线复验（`AdaptiveFiniteReturns`）**：对于命中 ≥ 4 帧的稳态体素及 `5 ~ 12 cm` 近地体素，要求邻域内至少存在一条真实有限回波射线线段与该体素的世界坐标 AABB 实际相交（`crossesVoxel`），防止相邻光束误伤静态边缘。
-6. **迟滞删除与未知空间保护**：满足 `clear_misses >= 2 && clear_misses > keyframe_hits` 才删除体素；无回波方向（深度格为 `∞`）不提供任何清障证据，完整保留缺测区域的静态结构。
+为单独比较后端，四组都使用源头动态过滤开启时归档的同一批 146 个关键帧，固定点云和位姿，以 5 cm 体素重建。`Disabled` 这一行仅关闭后端清障。疑似残影与结构覆盖率由 252 帧原始扫描提供参考，分别衡量自由空间冲突和重复观测结构的保留程度。
 
-### 四种清障模式说明
+| 后端清障模式 | 地图点数 | 疑似残影位置 ↓ | 重复观测结构覆盖率 ↑ | 持续观测结构覆盖率 ↑ |
+|---|---:|---:|---:|---:|
+| `Disabled` | 690,429 | 1,401 | 98.18% | 99.66% |
+| `LegacyOpenSky` | 580,015 | 495 | 89.65% | 95.48% |
+| `FiniteReturns` | 671,319 | 626 | 97.70% | 99.43% |
+| `AdaptiveFiniteReturns` | 668,767 | 607 | 97.60% | 99.41% |
 
-| 模式 | 对无回波方向的处理 | 稳态/近地体素策略 |
-|---|---|---|
-| `Disabled` | 不做清障 | 仅累加体素 |
-| `LegacyOpenSky` | 中高仰角无回波允许清障（历史对照） | 4 帧命中后永久保护，12 cm 地面保护 |
-| `FiniteReturns` | 仅真实有限回波可清障 | 4 帧命中后永久保护，12 cm 地面保护 |
-| `AdaptiveFiniteReturns`（默认） | 仅真实有限回波可清障 | 4 帧稳态与 5–12 cm 近地体素走精确射线求交复验 |
+与历史空射线规则相比，有限回波基线的重复观测结构覆盖率提高约 8 个百分点。自适应模式在此基础上进一步减少 19 个疑似残影位置（3.04%），重复观测结构覆盖率降低约 0.10 个百分点。
 
----
+## 编译与使用
 
-## 编译、测试与最小 C++ 示例
+### 环境
 
-Ubuntu 依赖仅需 C++17 编译器、CMake、Eigen3、PCL（`pcl_common`）与 pkg-config，无需安装 ROS：
+Ubuntu 下需要 C++17 编译器、CMake 3.16+、Eigen3、PCL（`pcl_common`）和 pkg-config。
 
 ```bash
-sudo apt install build-essential cmake libpcl-dev libeigen3-dev pkg-config
+sudo apt install git build-essential cmake libpcl-dev libeigen3-dev pkg-config
+
+git clone https://github.com/hxfhxy/dynamic-voxel-mapping.git
+cd dynamic-voxel-mapping
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+(cd build && ctest --output-on-failure)
 ```
 
-核心算法仅包含 `include/dynamic_voxel_mapping/voxel_map.hpp` 与 `src/voxel_map.cpp` 两个文件，可直接接入已有激光里程计或 SLAM 建图后端：
+### 可运行的 C++ 示例
+
+假设雷达静止，初次扫描在 2 m 处看到一个障碍物。障碍移走后，同一方向的两次扫描都测到 4 m 处的背景。第一次穿透后旧体素仍在，第二次穿透后它被清除。下面的程序打印每次融合后的体素数，预期依次为 `50`、`51`、`50`。
 
 ```cpp
 #include "dynamic_voxel_mapping/voxel_map.hpp"
+#include <iostream>
 
 using namespace dynamic_voxel_mapping;
 
-VoxelMap mapper({0.05, 2000000, ClearingMode::AdaptiveFiniteReturns});
-// 按时间顺序输入传感器系点云（pcl::PointCloud<pcl::PointXYZ>）与世界位姿（Eigen::Isometry3d）
-mapper.addScan(sensor_cloud, world_from_sensor);
-// 输出至少命中 2 个观测点的体素质心地图（自动抑制单次孤立飞点）
-auto map_cloud = mapper.centroids(2);
+int main()
+{
+  VoxelMap mapper({0.05, 2000000, ClearingMode::AdaptiveFiniteReturns});
+  const Eigen::Isometry3d world_from_sensor = Eigen::Isometry3d::Identity();
+  Cloud background;
+  for (int i = -25; i < 25; ++i) {
+    background.emplace_back(4.0f, i * 0.1f, 0.4f);
+  }
+  Cloud first = background;
+  first[25] = pcl::PointXYZ(2.0f, 0.0f, 0.2f);
+
+  for (const Cloud * scan : {&first, &background, &background}) {
+    mapper.addScan(*scan, world_from_sensor);
+    std::cout << mapper.size() << '\n';
+  }
+  auto map_cloud = mapper.centroids(2);
+  return map_cloud->size() == 50 ? 0 : 1;
+}
 ```
 
-> 若后端发生回环优化修改历史位姿，新建 `VoxelMap` 实例并按优化后的位姿顺序重放归档关键帧即可重建一致地图；完整实车 M2DGR / KITTI 回放与前后端联动见 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)。
+将代码保存为 `main.cpp`，与克隆得到的 `dynamic-voxel-mapping/` 目录同级。在同一位置新建以下 `CMakeLists.txt`。
 
----
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(clearance_example LANGUAGES C CXX)
+find_package(Eigen3 REQUIRED)
+find_package(PCL REQUIRED COMPONENTS common)
+add_subdirectory(dynamic-voxel-mapping)
+add_executable(clearance_example main.cpp)
+target_link_libraries(clearance_example PRIVATE dynamic_voxel_mapping)
+```
+
+在 `main.cpp` 所在目录编译运行。
+
+```bash
+cmake -S . -B build-example -DCMAKE_BUILD_TYPE=Release
+cmake --build build-example --parallel
+./build-example/clearance_example
+```
+
+接入真实里程计时，每帧传入传感器系的 `pcl::PointCloud<pcl::PointXYZ>` 和对应的 `world_from_sensor` 刚体变换。输入点需为有限坐标。若执行去畸变，点云和位姿应使用同一参考时刻。
+
+`size()` 返回当前存储的体素数。`centroids(2)` 通常只输出累计至少两个点的体素质心，两个点可以来自同一帧。如果全部体素均低于阈值，接口会回退到输出全部质心。回环修正历史位姿后，创建新实例并按原顺序重放关键帧即可重建地图。[C++ 接口](include/dynamic_voxel_mapping/voxel_map.hpp)
+## 算法原理
+
+每次调用 `addScan` 都会融合当前扫描。从第二帧开始，若已开启清障且本帧至少有 50 个点，算法还会检查附近的历史体素。[核心实现](src/voxel_map.cpp)
+
+1. 将点云按位姿投影至世界系，累计体素内的坐标和与点数。同一体素在一帧中被多个点命中时，`keyframe_hits` 只加一次。候选索引按边长约 5 m 的空间块维护。
+2. 将当前帧投影到 **360 × 24 球面深度图**，每个角度格保留最近回波。方位角分辨率为 1°，俯仰网格中心覆盖 −16° 至 +15°。自适应模式另存实际射线的方向和距离。
+3. 在传感器系内，筛选水平距离 1.2–6 m、高度低于 −0.15 m 的点。至少有 30 个样本时，取高度的第 5 百分位估计局部地面。基线和自适应模式分别保护地面以上 12 cm 和 5 cm 范围内的点。样本不足时保护世界系 Z 低于 6 cm 的体素。
+4. 对本帧未命中、距离雷达 0.45–10 m 的历史体素，取同一俯仰格、方位角左右各一格范围内的最近距离 `r_min`。有限回波模式要求 `r_min` 有限，且比体素质心距离 `r_vox` 至少远 25 cm（严格判定为 `r_min > r_vox + 0.25 m`）。
+5. 自适应模式对命中至少 4 帧或位于近地带的体素追加**射线与体素包围盒求交**。局部地面估计有效时，近地带为离地 5–12 cm。至少一条实测射线在回波终点前预留 25 cm 的线段内穿过体素，才计入穿透证据。
+6. 每个通过判定的扫描使 `clear_misses` 加一。再次命中该体素时，`clear_misses` 归零。只有同时满足 `clear_misses >= 2` 和 `clear_misses > keyframe_hits` 才删除体素。
+
+### 清障模式
+
+| 模式 | 穿透证据 | 稳态与地面策略 |
+|---|---|---|
+| `Disabled` | 仅融合点云 | 累计体素观测 |
+| `LegacyOpenSky` | 有限回波及部分中高仰角无回波方向 | 4 帧命中后停止清障，12 cm 局部地面保护 |
+| `FiniteReturns` | 有限回波 | 4 帧命中后停止清障，12 cm 局部地面保护 |
+| `AdaptiveFiniteReturns`（默认） | 有限回波，部分体素追加精确射线复验 | 稳态体素继续复验，5 cm 局部地面保护 |
+
+[dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam) 当前集成的后端使用 `FiniteReturns` 模式。本仓库的 `AdaptiveFiniteReturns` 是独立的扩展实验模式。
+
+## 实验复现
+
+### 准备固定输入
+
+在上游项目里将 `door_02` 转成 ROS 2 bag，再从上游仓库根目录执行以下命令。实验使用 M2DGR 公共参数、150 个 IMU 初始化样本和 5 cm 建图体素。[上游快速开始](https://github.com/hxfhxy/dynamic-lio-slam#快速开始)
+
+```bash
+./run_m2dgr.sh bags/door_02_ros2 frontend:=ieskf use_imu:=true deskew:=true \
+  dynamic_filter:=true loop_closure:=true rate:=1.0 rviz:=false
+```
+
+播放结束后按一次 `Ctrl+C`，保留终端打印的归档目录。按编号顺序读取 `keyframes/<id>/cloud.pcd` 和 `pose.yaml`。使用 `translation` 和 `quaternion_xyzw` 构造世界位姿。构造 `Eigen::Quaterniond` 时参数顺序为 `w, x, y, z`。
+
+分别选择四种 `ClearingMode`，每次创建新的 `VoxelMap`，体素边长设为 0.05 m，容量设为 5,000,000。用相同点云和位姿逐帧调用 `addScan`，最后取 `centroids(2)`。这样可比较同一归档在不同策略下的地图点数和局部残影。
+
+### 评测方法
+
+复算代理指标还需原始扫描、同步的雷达轨迹和回放时记录的 `/dynamic_points`。本仓库提供算法及单元测试，以下统计采用单独的离线分析流程。
+
+从原始 bag 每隔 5 帧抽取一帧，在两次完整回放共有的时间范围内得到 252 帧。将轨迹刚体对齐后，使用两条轨迹的平均位姿投影原始扫描，为各组地图构造同一批参考位置。
+
+- **疑似残影**按 10 cm 网格统计，选取距动态检测位置 18 cm 内的候选格。要求至少 3 次穿透，背景回波比目标位置远 35 cm 以上，穿透跨度至少 1 s，最后一次动态检测 0.5 s 后仍有穿透，且穿透次数多于近距离命中次数。共得到 5,136 个参考位置，统计其中 7.5 cm 内仍存在地图点的位置数。
+- **结构覆盖率**取自雷达 1–8 m 范围内的 15 cm 网格，排除距动态检测位置 35 cm 内的区域。至少 4 帧观测且跨越 2 s 的参考位置有 67,276 个，其中至少 8 帧观测且跨越 5 s 的持续观测子集有 44,604 个。分别统计 15 cm 内仍存在地图点的参考位置占比。
 
 ## 仓库结构
 
 ```text
 .
-├── include/dynamic_voxel_mapping/voxel_map.hpp   # 核心体素建图与清障接口
-├── src/voxel_map.cpp                             # 球面深度图、有限回波穿透与精确射线求交实现
-├── test/voxel_map_test.cpp                       # 缺测保真、有限回波清障与稳态/近地复验单测
-├── assets/                                       # M2DGR 实车数据集对比图
+├── include/dynamic_voxel_mapping/voxel_map.hpp   # 体素建图与清障接口
+├── src/voxel_map.cpp                           # 体素融合、深度图与射线求交
+├── test/voxel_map_test.cpp                      # 清障、缺测保护和精确射线复验测试
+├── assets/                                    # M2DGR 实车对比图
 ├── CMakeLists.txt
 └── LICENSE
 ```
 
----
+## 已知局限
 
-## 已知局限与边界
+- 目标移走后需要后续扫描提供充足的自由空间观测。目标后方缺少回波、超出清障范围或雷达未重访时，残影可能持续存在。
+- 当前清障半径、深度图俯仰覆盖和地面保护阈值采用固定设置，其他雷达型号与安装高度需要重新评估适用性。
+- 稀疏关键帧输入、角度离散、近距离遮挡和位姿误差都可能使有效穿透证据不足，或影响静态结构保留。
+- 在 `door_02` 固定归档实验中，对自适应模式剩余的 607 个疑似残影位置查找最近地图点，去重后对应 596 个体素。其中 529 个在最后一次命中后只获得 0 或 1 次有效穿透，未达到清障阈值。
 
-在真实雷达数据中，以下情形仍可能保留少量动态残留点：
+## 许可与致谢
 
-1. 动态目标后方无有效背景回波（如朝向开阔天空或超出雷达有效量程）；
-2. 目标移动轨迹超出默认 `10 m` 清障半径或位于 `−16° ~ +15°` 俯仰视场外；
-3. 紧贴地面的脚踝/轮胎点落入 `5 cm` 硬保护带内，或前端里程计本身存在明显位姿抖动；
-4. 目标离开后雷达未再从该方向扫过，缺乏后续穿透观测证据。
-
-若在在线 SLAM 场景下追求更低残留并同时保护前端配准，建议结合单帧自由空间动静分离（详见完整工程 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)）。
-
----
-
-## 致谢与协议
-
-- 上游完整 SLAM 系统：[dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)
-- 实车验证数据集：[SJTU-ViSYS/M2DGR](https://github.com/SJTU-ViSYS/M2DGR)
-- 本仓库采用 **MIT License**，详见 [LICENSE](LICENSE)。
+代码采用 [MIT License](LICENSE)。感谢 [SJTU-ViSYS/M2DGR](https://github.com/SJTU-ViSYS/M2DGR) 提供实车数据。完整的传感器回放、前端里程计与后端建图流程见 [dynamic-lio-slam](https://github.com/hxfhxy/dynamic-lio-slam)。
